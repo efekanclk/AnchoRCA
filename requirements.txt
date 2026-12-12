@@ -1,0 +1,13 @@
+numpy
+pandas
+scipy
+scikit-learn
+ruptures
+requests
+pydantic
+langchain
+langchain-openai
+python-dotenv
+locust
+jupyter
+matplotlib
