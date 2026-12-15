@@ -7,6 +7,8 @@ Advisor: Dr. Ümit Demirbaga
 
 ## Overview
 
+![AnchoRCA architecture](docs/figures/anchorca_architecture.png)
+
 AnchoRCA collects metrics (Prometheus), logs (Fluent Bit + Loki) and traces (OpenTelemetry + Jaeger) from a microservice system and runs a four-stage pipeline:
 
 1. **Detection:** per-deployment anomaly detection with a persistence filter
