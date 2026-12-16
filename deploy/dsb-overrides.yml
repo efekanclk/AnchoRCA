@@ -1,6 +1,27 @@
+x-fluentd-logging: &fluentd-logging
+  logging:
+    driver: fluentd
+    options:
+      fluentd-address: "127.0.0.1:24224"
+      fluentd-async: "true"
+      tag: "dsb.{{.Name}}"
+      labels: "com.docker.compose.service"
+
 services:
   jaeger-agent:
     image: jaegertracing/all-in-one:1.57
   media-frontend:
     profiles:
       - disabled
+  nginx-thrift: *fluentd-logging
+  social-graph-service: *fluentd-logging
+  compose-post-service: *fluentd-logging
+  post-storage-service: *fluentd-logging
+  user-timeline-service: *fluentd-logging
+  url-shorten-service: *fluentd-logging
+  user-service: *fluentd-logging
+  media-service: *fluentd-logging
+  text-service: *fluentd-logging
+  unique-id-service: *fluentd-logging
+  user-mention-service: *fluentd-logging
+  home-timeline-service: *fluentd-logging

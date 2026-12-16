@@ -14,6 +14,7 @@ services:
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
       - /sys:/sys:ro
       - /var/lib/docker:/var/lib/docker:ro
       - /dev/disk:/dev/disk:ro
@@ -53,11 +54,11 @@ services:
     restart: unless-stopped
     ports:
       - "2020:2020"
+      - "24224:24224"
+      - "24224:24224/udp"
     volumes:
       - ./fluent-bit.conf:/fluent-bit/etc/fluent-bit.conf:ro
-      - ./parsers.conf:/fluent-bit/etc/parsers.conf:ro
       - ./enrich_docker.lua:/fluent-bit/etc/enrich_docker.lua:ro
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
     depends_on:
       - loki
 
