@@ -1,6 +1,6 @@
 services:
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    image: ghcr.io/google/cadvisor:0.55.1
     container_name: anchorca-cadvisor
     restart: unless-stopped
     privileged: true
@@ -10,7 +10,8 @@ services:
       - "--housekeeping_interval=5s"
       - "--docker_only=true"
       - "--store_container_labels=true"
-      - "--disable_metrics=advtcp,cpu_topology,cpuset,hugetlb,memory_numa,percpu,process,referenced_memory,resctrl,sched,tcp,udp"
+      - "--containerd=/rootfs/run/containerd/containerd.sock"
+      - "--disable_metrics=advtcp,cpu_topology,cpuset,disk,diskIO,hugetlb,memory_numa,percpu,process,referenced_memory,resctrl,sched,tcp,udp"
     volumes:
       - /:/rootfs:ro
       - /var/run:/var/run:ro
