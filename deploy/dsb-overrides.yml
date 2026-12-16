@@ -1,0 +1,3 @@
+services:
+  jaeger-agent:
+    image: jaegertracing/all-in-one:1.57
