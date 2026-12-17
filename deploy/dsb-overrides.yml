@@ -10,6 +10,8 @@ x-fluentd-logging: &fluentd-logging
 services:
   jaeger-agent:
     image: jaegertracing/all-in-one:1.57
+    environment:
+      - MEMORY_MAX_TRACES=50000
   media-frontend:
     profiles:
       - disabled
