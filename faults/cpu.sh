@@ -26,12 +26,18 @@ if [ -z "$CID" ]; then
 fi
 
 ORIG_NANO=$(docker inspect -f '{{.HostConfig.NanoCpus}}' "$CID")
-ORIG_CPUS=$(awk -v n="$ORIG_NANO" 'BEGIN { printf "%.3f", n / 1e9 }')
+# Docker ignores "--cpus 0", so an unlimited container is restored by
+# allowing it every CPU the Docker VM has, which is effectively no limit.
+if [ "$ORIG_NANO" = "0" ]; then
+  ORIG_CPUS=$(docker info --format '{{.NCPU}}')
+else
+  ORIG_CPUS=$(awk -v n="$ORIG_NANO" 'BEGIN { printf "%.3f", n / 1e9 }')
+fi
 
 restore() {
   docker exec "$CID" sh -c 'kill "$(cat /tmp/cpuhog.pid)" 2>/dev/null; rm -f /tmp/cpuhog.pid' || true
   docker update --cpus "$ORIG_CPUS" "$CID" > /dev/null
-  echo "Restored ${SERVICE}: cpus=$(docker inspect -f '{{.HostConfig.NanoCpus}}' "$CID" | awk '{ printf "%.3f", $1 / 1e9 }') (0.000 = no limit)"
+  echo "Restored ${SERVICE}: cpus=$(docker inspect -f '{{.HostConfig.NanoCpus}}' "$CID" | awk '{ printf "%.3f", $1 / 1e9 }') (expected ${ORIG_CPUS})"
 }
 trap restore EXIT
 
