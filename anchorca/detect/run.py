@@ -85,23 +85,19 @@ def plot(scores, incidents, fault, out, focus, z_regime=5.0):
     fig.savefig(out, dpi=150)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("run", type=Path, help="experiment directory")
-    parser.add_argument("--skip", type=int, default=30, help="seconds skipped at run start (warm-up)")
-    parser.add_argument("--train", type=int, default=150, help="seconds used as the normal baseline")
-    parser.add_argument("--open-after", type=int, default=3, help="consecutive anomalous cycles to open an incident")
-    parser.add_argument("--close-after", type=int, default=3, help="consecutive normal cycles to close it")
-    args = parser.parse_args()
+def analyze(run, skip=30, train=150, open_after=3, close_after=3, write=True):
+    """Run Stage 1 on one experiment. Returns (fault, incidents table).
 
-    tel = args.run / "telemetry"
+    With write=True the scores, incidents and plot are saved under <run>/detect.
+    """
+    tel = run / "telemetry"
     metrics = pd.read_csv(tel / "metrics.csv")
     spans = pd.read_csv(tel / "spans.csv") if (tel / "spans.csv").exists() else None
-    fault = load_injection(args.run / "injection.csv")
+    fault = load_injection(run / "injection.csv")
 
     features = build_features(metrics, spans)
-    t0 = metrics["timestamp"].min() + args.skip
-    train_end = t0 + args.train
+    t0 = metrics["timestamp"].min() + skip
+    train_end = t0 + train
     # Score only while load is running: the export window ends a little after
     # Locust stops, and the drop to zero traffic is not part of the experiment.
     if spans is not None and len(spans):
@@ -111,15 +107,32 @@ def main():
 
     incidents = []
     for service, s in scores.items():
-        found = persistence.track(service, s, args.open_after, args.close_after)
+        found = persistence.track(service, s, open_after, close_after)
         # The baseline window is normal by definition, incidents there are not reported.
         incidents += [i for i in found if i.confirmed >= train_end]
-
-    out = args.run / "detect"
-    out.mkdir(exist_ok=True)
-    pd.concat(scores, names=["service", "timestamp"]).to_csv(out / "scores.csv")
     result = evaluate(incidents, fault)
-    result.to_csv(out / "incidents.csv", index=False)
+
+    if write:
+        out = run / "detect"
+        out.mkdir(exist_ok=True)
+        pd.concat(scores, names=["service", "timestamp"]).to_csv(out / "scores.csv")
+        result.to_csv(out / "incidents.csv", index=False)
+        flagged = sorted(scores, key=lambda s: scores[s]["anomaly"].sum(), reverse=True)
+        focus = [fault["service"]] + [s for s in flagged if s != fault["service"]][:3]
+        plot(scores, incidents, fault, out / "scores.png", focus)
+    return fault, result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("run", type=Path, help="experiment directory")
+    parser.add_argument("--skip", type=int, default=30, help="seconds skipped at run start (warm-up)")
+    parser.add_argument("--train", type=int, default=150, help="seconds used as the normal baseline")
+    parser.add_argument("--open-after", type=int, default=3, help="consecutive anomalous cycles to open an incident")
+    parser.add_argument("--close-after", type=int, default=3, help="consecutive normal cycles to close it")
+    args = parser.parse_args()
+
+    fault, result = analyze(args.run, args.skip, args.train, args.open_after, args.close_after)
 
     print(f"Fault: {fault['type']} on {fault['service']} ({fault['param']}), "
           f"{fault['end'] - fault['start']} s")
@@ -128,15 +141,12 @@ def main():
     else:
         cols = ["service", "start_rel_s", "confirmed_rel_s", "peak_score", "top_features", "label"]
         print(result[cols].to_string(index=False))
+    counts = result["label"].value_counts() if not result.empty else {}
     hits = result[result["label"] == "true_positive"] if not result.empty else result
     print(f"Detected: {'yes' if len(hits) else 'no'}"
           + (f", delay {hits['confirmed_rel_s'].min()} s" if len(hits) else "")
-          + f", symptoms: {int((result['label'] == 'symptom').sum()) if not result.empty else 0}"
-          + f", false alarms: {int((result['label'] == 'false_alarm').sum()) if not result.empty else 0}")
-
-    flagged = sorted(scores, key=lambda s: scores[s]["anomaly"].sum(), reverse=True)
-    focus = [fault["service"]] + [s for s in flagged if s != fault["service"]][:3]
-    plot(scores, incidents, fault, out / "scores.png", focus)
+          + f", symptoms: {counts.get('symptom', 0)}"
+          + f", false alarms: {counts.get('false_alarm', 0)}")
 
 
 if __name__ == "__main__":
