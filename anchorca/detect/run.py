@@ -100,8 +100,10 @@ def analyze(run, skip=30, train=150, open_after=3, close_after=3, write=True):
     train_end = t0 + train
     # Score only while load is running: the export window ends a little after
     # Locust stops, and the drop to zero traffic is not part of the experiment.
+    # The last 10 s are left out too, since the final step only holds the
+    # few requests sent while Locust was shutting down.
     if spans is not None and len(spans):
-        load_end = int(spans["start_us"].max() // 1_000_000)
+        load_end = int(spans["start_us"].max() // 1_000_000) - 10
         features = {s: f[f.index <= load_end] for s, f in features.items()}
     scores = detector.score_all(features, t0, train_end)
 

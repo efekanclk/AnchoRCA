@@ -41,6 +41,7 @@ ABS_FLOOR = {
     "span_p95_ms": 1.0,
     "span_count": 2.0,
     "span_errors": 0.5,
+    "silent": 0.01,
 }
 
 
