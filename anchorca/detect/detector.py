@@ -9,7 +9,7 @@ training window at the start of the run:
    the highest score seen in training plus a margin. It catches unusual
    combinations of features.
 3. PELT splits each feature's z-score series into regimes. A regime whose
-   mean deviates by more than `z_regime` from the training median is a
+   median deviates by more than `z_regime` from the training median is a
    regime anomaly. It catches a sustained shift in a single feature, which
    the forest dilutes when only one of many features moves.
 
@@ -53,11 +53,17 @@ def robust_scale(frame, train):
     return ((frame - median) / scale).clip(-Z_CLIP, Z_CLIP)
 
 
-def pelt_regimes(series, penalty=None, min_size=3):
-    """Return a list of (start_index, end_index) regimes of a 1-D series."""
+def pelt_regimes(series, train_mask, min_size=3):
+    """Return a list of (start_index, end_index) regimes of a 1-D series.
+
+    The PELT penalty is set from the variance of the training window, the
+    normal noise level. Using the variance of the whole series would let a
+    large fault inflate the penalty until PELT stops splitting, and the fault
+    would then be averaged with the normal steps around it.
+    """
     signal = np.asarray(series, dtype=float).reshape(-1, 1)
-    if penalty is None:
-        penalty = 3 * np.log(len(signal)) * max(np.var(signal), 1e-6)
+    noise = np.var(signal[np.asarray(train_mask)])
+    penalty = 3 * np.log(len(signal)) * max(noise, 1.0)
     breaks = rpt.Pelt(model="l2", min_size=min_size).fit(signal).predict(pen=penalty)
     starts = [0] + breaks[:-1]
     return list(zip(starts, breaks))
@@ -78,8 +84,10 @@ def score_service(frame, train_mask, margin=0.05, z_regime=5.0, seed=0):
     regime_z = np.zeros(len(z))
     for feature in z.columns:
         values = z[feature].values
-        for start, end in pelt_regimes(values):
-            level = abs(values[start:end].mean())
+        for start, end in pelt_regimes(values, train_mask.values):
+            # The median, not the mean: one extreme step inside an otherwise
+            # normal regime must not make the whole regime anomalous.
+            level = abs(np.median(values[start:end]))
             if level > z_regime:
                 hit = level > regime_z[start:end]
                 idx = np.arange(start, end)[hit]
