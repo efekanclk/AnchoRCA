@@ -85,7 +85,8 @@ def plot(scores, incidents, fault, out, focus, z_regime=5.0):
     fig.savefig(out, dpi=150)
 
 
-def analyze(run, skip=30, train=150, open_after=3, close_after=3, write=True):
+def analyze(run, skip=30, train=150, open_after=3, close_after=3, write=True,
+            scenario="iforest_pelt"):
     """Run Stage 1 on one experiment. Returns (fault, incidents table).
 
     With write=True the scores, incidents and plot are saved under <run>/detect.
@@ -105,7 +106,7 @@ def analyze(run, skip=30, train=150, open_after=3, close_after=3, write=True):
     if spans is not None and len(spans):
         load_end = int(spans["start_us"].max() // 1_000_000) - 10
         features = {s: f[f.index <= load_end] for s, f in features.items()}
-    scores = detector.score_all(features, t0, train_end)
+    scores = detector.score_all(features, t0, train_end, scenario=scenario)
 
     incidents = []
     for service, s in scores.items():
@@ -132,9 +133,11 @@ def main():
     parser.add_argument("--train", type=int, default=150, help="seconds used as the normal baseline")
     parser.add_argument("--open-after", type=int, default=3, help="consecutive anomalous cycles to open an incident")
     parser.add_argument("--close-after", type=int, default=3, help="consecutive normal cycles to close it")
+    parser.add_argument("--scenario", default="iforest_pelt", choices=detector.SCENARIOS)
     args = parser.parse_args()
 
-    fault, result = analyze(args.run, args.skip, args.train, args.open_after, args.close_after)
+    fault, result = analyze(args.run, args.skip, args.train, args.open_after, args.close_after,
+                            scenario=args.scenario)
 
     print(f"Fault: {fault['type']} on {fault['service']} ({fault['param']}), "
           f"{fault['end'] - fault['start']} s")

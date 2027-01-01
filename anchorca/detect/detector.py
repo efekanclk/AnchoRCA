@@ -1,29 +1,35 @@
-"""Stage 1 scoring: per-service Isolation Forest with PELT regime check.
+"""Stage 1 scoring: per-service anomaly detection in four scenarios.
 
 Every service is scored against its own normal behaviour, learned from a
-training window at the start of the run:
+training window at the start of the run. Each feature is first scaled with
+the training median and MAD (robust z-score). The scenarios from the project
+proposal then decide which steps are anomalous:
 
-1. Each feature is scaled with the training median and MAD (robust z-score).
-2. An Isolation Forest trained on the training window gives a point anomaly
-   score for every step. A step is a point anomaly when its score is above
-   the highest score seen in training plus a margin. It catches unusual
-   combinations of features.
-3. PELT splits each feature's z-score series into regimes. A regime whose
-   median deviates by more than `z_regime` from the training median is a
-   regime anomaly. It catches a sustained shift in a single feature, which
-   the forest dilutes when only one of many features moves.
+- ae: an autoencoder learns to rebuild normal steps. A step it rebuilds
+  badly (reconstruction error above the training maximum) is anomalous.
+- iforest_pelt: an Isolation Forest flags unusual combinations of features
+  (point anomalies), and PELT flags sustained shifts in single features
+  (regime anomalies). Either one makes the step anomalous.
+- lof_pelt: the same with Local Outlier Factor in place of the forest.
+- gated: PELT runs all the time as a cheap trigger with a lower level.
+  Isolation Forest and LOF are consulted only inside the regimes it marks,
+  and a step is anomalous when either of them confirms it.
 
-A step is anomalous when either check fires. Short spikes are left to the
-persistence filter.
+A regime anomaly is a PELT regime whose median deviates by more than the
+given level from the training median. It catches a sustained shift in one
+feature, which the point detectors dilute when only one of many features
+moves. Short spikes are left to the persistence filter.
 
-This first version replays a recorded run. PELT runs on the whole series,
-an online version will run it on a sliding window.
+This version replays a recorded run. PELT runs on the whole series, an
+online version will run it on a sliding window.
 """
 
 import numpy as np
 import pandas as pd
 import ruptures as rpt
 from sklearn.ensemble import IsolationForest
+from sklearn.neighbors import LocalOutlierFactor
+from sklearn.neural_network import MLPRegressor
 
 Z_CLIP = 50.0
 
@@ -69,39 +75,100 @@ def pelt_regimes(series, train_mask, min_size=3):
     return list(zip(starts, breaks))
 
 
-def score_service(frame, train_mask, margin=0.05, z_regime=5.0, seed=0):
-    """Score one service. Returns a DataFrame indexed by timestamp."""
-    train = frame[train_mask]
-    z = robust_scale(frame, train)
+SCENARIOS = ("ae", "iforest_pelt", "lof_pelt", "gated")
+
+
+def iforest_scores(z, train_mask, seed=0, margin=0.05):
     forest = IsolationForest(n_estimators=200, random_state=seed)
     forest.fit(z[train_mask].values)
     score = -forest.score_samples(z.values)
-    threshold = score[train_mask.values].max() + margin
-    point = score > threshold
+    return score, score[train_mask.values].max() + margin
 
-    regime = np.zeros(len(z), dtype=bool)
-    regime_feature = np.array([""] * len(z), dtype=object)
-    regime_z = np.zeros(len(z))
+
+def lof_scores(z, train_mask, factor=1.1):
+    train = z[train_mask].values
+    lof = LocalOutlierFactor(n_neighbors=min(10, len(train) - 1), novelty=True)
+    lof.fit(train)
+    # About 1 for a step as dense as its neighbours, larger for outliers.
+    score = -lof.score_samples(z.values)
+    return score, score[train_mask.values].max() * factor
+
+
+def ae_scores(z, train_mask, seed=0, factor=1.5):
+    """Reconstruction error of a small autoencoder trained on the normal steps."""
+    train = z[train_mask].values
+    width = max(2, z.shape[1] // 2)
+    # L-BFGS suits the small training set (about 30 steps) better than the
+    # default stochastic optimizer, which does not settle on so few samples.
+    ae = MLPRegressor(hidden_layer_sizes=(width,), activation="tanh",
+                      solver="lbfgs", max_iter=2000, random_state=seed, alpha=10.0)
+    ae.fit(train, train)
+    score = ((ae.predict(z.values) - z.values) ** 2).mean(axis=1)
+    # The 95th percentile, not the maximum: reconstruction error is unbounded,
+    # so a single odd step in training would otherwise push the threshold
+    # far above every real fault.
+    return score, np.quantile(score[train_mask.values], 0.95) * factor
+
+
+def regimes(z, train_mask, level):
+    """Per step: whether a PELT regime deviates by more than `level`, the
+    feature behind it and the regime's median |z|."""
+    flag = np.zeros(len(z), dtype=bool)
+    feature_at = np.array([""] * len(z), dtype=object)
+    level_at = np.zeros(len(z))
     for feature in z.columns:
         values = z[feature].values
         for start, end in pelt_regimes(values, train_mask.values):
             # The median, not the mean: one extreme step inside an otherwise
             # normal regime must not make the whole regime anomalous.
-            level = abs(np.median(values[start:end]))
-            if level > z_regime:
-                hit = level > regime_z[start:end]
+            median = abs(np.median(values[start:end]))
+            if median > level:
+                hit = median > level_at[start:end]
                 idx = np.arange(start, end)[hit]
-                regime[idx] = True
-                regime_feature[idx] = feature
-                regime_z[idx] = level
+                flag[idx] = True
+                feature_at[idx] = feature
+                level_at[idx] = median
+    return flag, feature_at, level_at
 
+
+def score_service(frame, train_mask, scenario="iforest_pelt", z_regime=5.0,
+                  z_trigger=3.0, seed=0):
+    """Score one service with one scenario. Returns a DataFrame indexed by timestamp."""
+    if scenario not in SCENARIOS:
+        raise ValueError(f"unknown scenario {scenario!r}, expected one of {SCENARIOS}")
+    train = frame[train_mask]
+    z = robust_scale(frame, train)
     top = z.abs().idxmax(axis=1).values
+    regime = np.zeros(len(z), dtype=bool)
+    regime_feature = top
+    regime_z = np.zeros(len(z))
+
+    if scenario == "ae":
+        score, threshold = ae_scores(z, train_mask, seed)
+        point = score > threshold
+        anomaly = point
+    elif scenario in ("iforest_pelt", "lof_pelt"):
+        if scenario == "iforest_pelt":
+            score, threshold = iforest_scores(z, train_mask, seed)
+        else:
+            score, threshold = lof_scores(z, train_mask)
+        point = score > threshold
+        regime, regime_feature, regime_z = regimes(z, train_mask, z_regime)
+        anomaly = point | regime
+    else:
+        regime, regime_feature, regime_z = regimes(z, train_mask, z_trigger)
+        if_score, if_threshold = iforest_scores(z, train_mask, seed)
+        lof_score, lof_threshold = lof_scores(z, train_mask)
+        point = (if_score > if_threshold) | (lof_score > lof_threshold)
+        anomaly = regime & point
+        score, threshold = if_score, if_threshold
+
     return pd.DataFrame({
         "score": score,
         "threshold": threshold,
         "point_anomaly": point,
         "regime_anomaly": regime,
-        "anomaly": point | regime,
+        "anomaly": anomaly,
         "top_feature": np.where(regime, regime_feature, top),
         "regime_z": regime_z,
         "max_z": z.abs().max(axis=1).values,
